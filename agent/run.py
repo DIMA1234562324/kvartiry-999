@@ -372,6 +372,9 @@ def main():
         sent = process_alerts(ctx, imb, bootstrap)
         print("Уведомлений о дисбалансах:", sent)
 
+    if telegram.ERRORS:
+        print(f"Ошибок Telegram: {len(telegram.ERRORS)}; первая: {telegram.ERRORS[0]}")
+
     if args.force_daily or bootstrap or (now.hour >= C.DAILY_SUMMARY_HOUR and state["sent"].get("daily") != now.date().isoformat()):
         daily_summary(ctx, imb)
     first_of_month = now.date().replace(day=1)

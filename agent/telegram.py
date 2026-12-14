@@ -41,19 +41,31 @@ def _call(method, data=None, files=None):
     raise RuntimeError(f"Telegram {method}: не удалось отправить")
 
 
+ERRORS = []   # ошибки отправки за запуск; сам запуск из-за них не прерываем
+
+
+def _safe(method, data, files=None):
+    try:
+        _call(method, data, files)
+    except Exception as e:  # noqa: BLE001
+        ERRORS.append(str(e))
+        print(f"!! Telegram {method}: {e}", flush=True)
+    time.sleep(1.1)
+
+
 def send_text(text, preview=False):
     if not enabled():
         print("[telegram выключен]\n" + text + "\n")
         return
-    _call("sendMessage", {"chat_id": C.TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML",
+    _safe("sendMessage", {"chat_id": C.TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML",
                           "link_preview_options": {"is_disabled": not preview}})
-    time.sleep(1.1)
 
 
 def send_photo(png, caption=""):
     if not enabled():
         print(f"[telegram выключен] картинка {len(png)} байт: {caption[:80]}")
         return
-    _call("sendPhoto", {"chat_id": C.TELEGRAM_CHAT_ID, "caption": caption[:1024], "parse_mode": "HTML"},
-          files={"photo": ("chart.png", png)})
-    time.sleep(1.1)
+    data = {"chat_id": C.TELEGRAM_CHAT_ID}
+    if caption:
+        data.update(caption=caption[:1024], parse_mode="HTML")
+    _safe("sendPhoto", data, files={"photo": ("chart.png", png)})
