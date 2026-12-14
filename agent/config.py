@@ -35,6 +35,7 @@ FEATURES = {
     "parking": 251,
     "living_room": 2199, # с ливингом / без
     "developer": 1658,   # застройщик
+    "map": 3,            # точка на карте {lat, lon}
 }
 # характеристики-справочники (option id -> название), которые сохраняем кодом
 OPTION_FEATURES = ["city", "sector", "rooms", "fund", "author", "condition", "floor", "floors",

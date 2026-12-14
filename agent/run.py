@@ -313,7 +313,7 @@ def export_web(ctx, imb, path):
                      max(0, off(r["first"])), off(r["last"]), 1 if r.get("active") else 0, prices,
                      round(i["dev"], 4) if i else None, round(i["median"]) if i else None, i["n"] if i else None,
                      (-1 if A.is_cheap(i) else 1 if A.is_expensive(i) else 0) if i else 0,
-                     r.get("t", "")[:80], r.get("street")])
+                     r.get("t", "")[:80], r.get("street"), r.get("lat"), r.get("lon")])
     lab = {k: {} for k in keys + ["loc"]}
     for k in keys:
         lab[k] = st["labels"].get(str(F[k]), {})
@@ -323,7 +323,7 @@ def export_web(ctx, imb, path):
         "generated": ctx.now.isoformat(timespec="minutes"), "base": b_iso, "today": off(today.isoformat()),
         "tracking_since": max(0, off(st["tracking_since"])),
         "thresholds": {"cheap": C.CHEAP_THRESHOLD, "expensive": C.EXPENSIVE_THRESHOLD},
-        "cols": ["id", "loc", *keys, "area", "kitchen", "first", "last", "active", "prices", "dev", "med", "n", "flag", "title", "street"],
+        "cols": ["id", "loc", *keys, "area", "kitchen", "first", "last", "active", "prices", "dev", "med", "n", "flag", "title", "street", "lat", "lon"],
         "labels": lab, "ads": rows,
         "runs": st["runs"][-30:],
     }

@@ -59,7 +59,8 @@
     for (let i = 0; i <= D.today; i++) dayDate.push(new Date(base.getTime() + i * 864e5));
     ADS = D.ads.map((r) => {
       const a = { id: r[c.id], area: r[c.area], first: r[c.first], last: r[c.last], active: !!r[c.active],
-        prices: r[c.prices], dev: r[c.dev], med: r[c.med], n: r[c.n], flag: r[c.flag], title: r[c.title], street: r[c.street] };
+        prices: r[c.prices], dev: r[c.dev], med: r[c.med], n: r[c.n], flag: r[c.flag], title: r[c.title], street: r[c.street],
+        lat: c.lat != null ? r[c.lat] : null, lon: c.lon != null ? r[c.lon] : null };
       for (const k of ['loc', 'rooms', 'fund', 'condition', 'building', 'author', 'layout', 'bathroom', 'balcony', 'parking', 'living_room', 'developer'])
         a[k] = lab(k, r[c[k]]);
       const fl = lab('floor', r[c.floor]), fls = lab('floors', r[c.floors]);
@@ -301,6 +302,7 @@
       options: cOpts,
     });
 
+    drawMap(active);
     drawBreakdown(list);
     drawImbalances(active);
   }
@@ -366,6 +368,146 @@
     $('#dimLegend').innerHTML = ordered.map((g, i) => `<span><i style="background:${colors[i]}"></i>${escapeHtml(g)}</span>`).join('');
   }
 
+
+  // ---------- карта ----------
+  const RAMP = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e']; // светлее — дешевле
+  const LAT0 = 47.02, KX = 111320 * Math.cos((LAT0 * Math.PI) / 180), KY = 110540;
+  const toXY = (lat, lon) => [lon * KX, lat * KY];
+  const toLL = (x, y) => [y / KY, x / KX];
+  const HEX_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  let map, tileLayer, mapLayer, labels = [], fitted = false;
+  // прячем подписи, которые налезают на подпись более крупного района
+  function placeLabels() {
+    const placed = [];
+    for (const m of labels.slice().sort((a, b) => b._n - a._n)) {
+      const el = m.getElement(); if (!el) continue;
+      const p = map.latLngToContainerPoint(m.getLatLng()), w = m._w, h = 28;
+      const box = [p.x - w / 2, p.y - h / 2, p.x + w / 2, p.y + h / 2];
+      const hit = placed.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
+      el.style.display = hit ? 'none' : '';
+      if (!hit) placed.push(box);
+    }
+  }
+  const isDark = () => {
+    const t = document.documentElement.dataset.theme;
+    return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  };
+  function hexOf(x, y, s) {
+    const q = ((Math.sqrt(3) / 3) * x - y / 3) / s, r = ((2 / 3) * y) / s;
+    let rx = Math.round(q), rz = Math.round(r), ry = Math.round(-q - r);
+    const dx = Math.abs(rx - q), dy = Math.abs(ry + q + r), dz = Math.abs(rz - r);
+    if (dx > dy && dx > dz) rx = -ry - rz; else if (dy <= dz) rz = -rx - ry;
+    return [rx, rz];
+  }
+  const hexCenter = (q, r, s) => [s * Math.sqrt(3) * (q + r / 2), s * 1.5 * r];
+  function hexCorners(q, r, s) {
+    const [cx, cy] = hexCenter(q, r, s), out = [];
+    for (let i = 0; i < 6; i++) { const a = (Math.PI / 180) * (60 * i + 30); out.push([cx + s * Math.cos(a), cy + s * Math.sin(a)]); }
+    return out;
+  }
+  function initMap() {
+    map = L.map('map', { scrollWheelZoom: false, zoomControl: true, attributionControl: true, preferCanvas: false }).setView([47.015, 28.84], 12);
+    map.on('click focus', () => map.scrollWheelZoom.enable());
+    map.on('mouseout', () => map.scrollWheelZoom.disable());
+    map.on('zoomend moveend', placeLabels);
+    setTiles();
+  }
+  function setTiles() {
+    if (tileLayer) return;
+    // OpenStreetMap; приглушается фильтром в style.css, чтобы не спорить с цветом зон
+    tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">участники OpenStreetMap</a>',
+    }).addTo(map);
+  }
+  function breaksFor(values) {
+    const v = values.slice().sort((a, b) => a - b), out = [];
+    for (let i = 1; i < RAMP.length; i++) out.push(Math.round(quant(v, i / RAMP.length) / 50) * 50);
+    return out;
+  }
+  const colorFor = (v, br) => { let i = 0; while (i < br.length && v >= br[i]) i++; return (isDark() ? RAMP.slice().reverse() : RAMP)[i]; };
+
+  function drawMap(active) {
+    if (!window.L) { $('#map').innerHTML = '<p class="sub" style="padding:16px">Карта не загрузилась (нет доступа к библиотеке карт).</p>'; return; }
+    if (!map) initMap();
+    setTiles();
+    if (mapLayer) map.removeLayer(mapLayer);
+    mapLayer = L.layerGroup().addTo(map);
+    const pts = active.filter((a) => a.lat && a.lon && a.ppm);
+    const dia = state.hex, s = dia / Math.sqrt(3);
+    const cells = new Map(), locs = new Map();
+    for (const a of pts) {
+      const [x, y] = toXY(a.lat, a.lon), [q, r] = hexOf(x, y, s), k = q + ',' + r;
+      let c = cells.get(k); if (!c) cells.set(k, (c = { q, r, vals: [], loc: {} }));
+      c.vals.push(a.ppm); c.loc[a.loc] = (c.loc[a.loc] || 0) + 1;
+      let l = locs.get(a.loc); if (!l) locs.set(a.loc, (l = { vals: [], lat: [], lon: [] }));
+      l.vals.push(a.ppm); l.lat.push(a.lat); l.lon.push(a.lon);
+    }
+    const locMed = new Map([...locs].map(([k, l]) => [k, median(l.vals)]));
+    for (const c of cells.values()) {
+      c.vals.sort((x, y) => x - y);
+      c.med = quant(c.vals, 0.5); c.p25 = quant(c.vals, 0.25); c.p75 = quant(c.vals, 0.75);
+      c.main = Object.entries(c.loc).sort((x, y) => y[1] - x[1])[0][0];
+    }
+    const byLoc = state.mapColor === 'loc';
+    const shown = [...cells.values()].filter((c) => c.vals.length >= 3);
+    const br = breaksFor(byLoc ? [...locs].filter(([, l]) => l.vals.length >= 10).map(([k]) => locMed.get(k)) : shown.map((c) => c.med));
+    const surface = css('--surface-1');
+
+    for (const c of shown) {
+      const v = byLoc ? locMed.get(c.main) : c.med;
+      const poly = L.polygon(hexCorners(c.q, c.r, s).map(([x, y]) => toLL(x, y)), {
+        color: surface, weight: 1, fillColor: colorFor(v, br), fillOpacity: 0.72,
+      });
+      poly.bindTooltip(
+        byLoc
+          ? `<b>${escapeHtml(c.main)}: ${fmt(locMed.get(c.main))} €/м²</b><br>в этой зоне: ${fmt(c.med)} €/м², ${fmt(c.vals.length)} объявл.`
+          : `<b>${fmt(c.med)} €/м²</b><br>${escapeHtml(c.main)} · ${fmt(c.vals.length)} объявл.<br>25–75 %: ${fmt(c.p25)}–${fmt(c.p75)}`,
+        { sticky: true, className: 'hex-tip', direction: 'top', offset: [0, -6] });
+      poly.on('mouseover', () => poly.setStyle({ weight: 2, color: css('--text-primary') }));
+      poly.on('mouseout', () => poly.setStyle({ weight: 1, color: surface }));
+      mapLayer.addLayer(poly);
+    }
+
+    // границы районов: только рёбра между закрашенными зонами разных районов
+    const segs = [], border = css('--text-primary'), shownKeys = new Map(shown.map((c) => [c.q + ',' + c.r, c]));
+    for (const c of shown) {
+      const corners = hexCorners(c.q, c.r, s);
+      for (const [dq, dr] of HEX_DIRS.slice(0, 3)) {   // каждое ребро — один раз
+        const nb = shownKeys.get(c.q + dq + ',' + (c.r + dr));
+        if (!nb || nb.main === c.main) continue;
+        const [nx, ny] = hexCenter(c.q + dq, c.r + dr, s);
+        const two = corners.map((p) => [p, (p[0] - nx) ** 2 + (p[1] - ny) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, 2);
+        segs.push(two.map(([p]) => toLL(p[0], p[1])));
+      }
+    }
+    mapLayer.addLayer(L.polyline(segs, { color: border, weight: 2, opacity: 0.7, interactive: false }));
+
+    // подписи районов
+    labels = [];
+    for (const [k, l] of locs) {
+      if (l.vals.length < 10) continue;
+      const ll = [median(l.lat), median(l.lon)];
+      const html = `<div>${escapeHtml(k)}<small>${fmt(locMed.get(k))} €/м²</small></div>`;
+      const m = L.marker(ll, { icon: L.divIcon({ className: 'map-label', html, iconSize: [0, 0] }), interactive: false, keyboard: false });
+      m._n = l.vals.length; m._w = Math.max(k.length * 7, 64);
+      labels.push(m); mapLayer.addLayer(m);
+    }
+
+    placeLabels();
+    if (!fitted && pts.length) {
+      const la = pts.map((a) => a.lat).sort((x, y) => x - y), lo = pts.map((a) => a.lon).sort((x, y) => x - y);
+      map.fitBounds([[quant(la, 0.02), quant(lo, 0.02)], [quant(la, 0.98), quant(lo, 0.98)]], { padding: [10, 10] });
+      fitted = true;
+    }
+
+    // легенда
+    const ramp = isDark() ? RAMP.slice().reverse() : RAMP;
+    const lab = (i) => (i === 0 ? `до ${fmt(br[0])}` : i === br.length ? `от ${fmt(br[i - 1])}` : `${fmt(br[i - 1])}–${fmt(br[i])}`);
+    $('#mapLegend').innerHTML = `<span class="ttl">€ за м²${byLoc ? ' (медиана района)' : ' (медиана зоны)'}</span>` +
+      ramp.map((col, i) => `<span class="sw"><i style="background:${col}"></i><span>${lab(i)}</span></span>`).join('');
+    $('#mapSub').textContent = `Медиана € за м² по ${fmt(pts.length)} объявлениям в продаже${pts.length < active.length ? ` (у ${fmt(active.length - pts.length)} нет точки на карте)` : ''}. Линиями выделены районы, подписи — их медианная цена и число объявлений.`;
+  }
+
   function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
   function drawImbalances(active) {
@@ -393,7 +535,7 @@
   // ---------- управление ----------
   function initState() {
     state = { sel: Object.fromEntries(DIMS.map((d) => [d.key, new Set()])), num: {}, gran: (state && state.gran) || 'day',
-      range: (state && state.range) || 90, dim: (state && state.dim) || 'rooms', side: (state && state.side) || 'cheap' };
+      range: (state && state.range) || 90, hex: (state && state.hex) || 600, mapColor: (state && state.mapColor) || 'hex', dim: (state && state.dim) || 'rooms', side: (state && state.side) || 'cheap' };
   }
   function seg(id, key, cast = (v) => v) {
     document.querySelectorAll(`#${id} button`).forEach((b) => (b.onclick = () => {
@@ -403,6 +545,7 @@
   }
   function setupControls() {
     seg('gran', 'gran'); seg('range', 'range', Number); seg('imbSide', 'side');
+    seg('hexSize', 'hex', Number); seg('mapColor', 'mapColor');
     const sel = $('#dim');
     sel.innerHTML = DIMS.map((d) => `<option value="${d.key}">${d.name}</option>`).join('');
     sel.value = state.dim; sel.onchange = () => { state.dim = sel.value; update(); };

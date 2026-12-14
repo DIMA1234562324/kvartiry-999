@@ -83,6 +83,7 @@ def update(state, scraped, total, labels, now):
             "t": a["title"], "c": codes, "street": a.get("street"),
             "area": a.get("area"), "living": a.get("living"), "kitchen": a.get("kitchen"),
             "dp": a.get("down_payment") or 0,
+            "lat": a.get("lat"), "lon": a.get("lon"),
             "last": today, "active": True, "miss": 0,
         })
         rec.pop("gone", None)

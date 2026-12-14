@@ -107,6 +107,10 @@ def parse_ad(raw):
         if code is not None and label:
             labels.setdefault(str(C.FEATURES[k]), {})[str(code)] = label
     ad["street"] = f.get("street") if isinstance(f.get("street"), str) else None
+    mp = f.get("map")
+    ad["lat"] = ad["lon"] = None
+    if isinstance(mp, dict) and mp.get("lat") and mp.get("lon"):
+        ad["lat"], ad["lon"] = round(float(mp["lat"]), 5), round(float(mp["lon"]), 5)
     for k in ("area", "living", "kitchen"):
         ad[k] = _num(f.get(k))
 

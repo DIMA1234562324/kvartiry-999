@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Рынок квартир Кишинёва · 999.md</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="style.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -20,6 +22,22 @@
   <section class="filters" id="filters" aria-label="Фильтры"></section>
 
   <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Карта цен за м²</h2>
+        <p class="sub" id="mapSub">Медиана € за м² по объявлениям в продаже. Линиями выделены районы, подписи — их медианная цена.</p>
+      </div>
+      <div class="controls">
+        <div class="seg" id="mapColor"><button data-v="hex" class="on">По зонам</button><button data-v="loc">По районам</button></div>
+        <div class="seg" id="hexSize"><button data-v="350">350 м</button><button data-v="600" class="on">600 м</button><button data-v="1000">1 км</button></div>
+      </div>
+    </div>
+    <div class="map" id="map"></div>
+    <div class="map-legend" id="mapLegend"></div>
+    <p class="note">Зона — шестиугольник выбранного размера; закрашены зоны, где есть хотя бы 3 объявления. Наведите на зону, чтобы увидеть цену и число объявлений. Колесо мыши масштабирует карту после клика по ней.</p>
+  </section>
 
   <section class="card">
     <div class="card-head">
