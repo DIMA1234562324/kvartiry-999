@@ -1,0 +1,97 @@
+name: market-agent
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"      # каждые 3 часа
+  workflow_dispatch:
+    inputs:
+      force_daily:
+        description: "Прислать ежедневную сводку сейчас"
+        type: boolean
+        default: false
+      force_monthly:
+        description: "Прислать месячную сводку сейчас"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write     # сохранить базу в ветку data
+  pages: write
+  id-token: write
+  actions: write      # не дать GitHub отключить расписание из-за «неактивности»
+
+concurrency:
+  group: market-agent
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Загрузить базу из ветки data
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code --heads origin data >/dev/null; then
+            git fetch --depth=1 origin data
+            git show origin/data:state.json.gz > state/state.json.gz
+            echo "База загружена: $(du -h state/state.json.gz | cut -f1)"
+          else
+            echo "Ветки data ещё нет — первый запуск"
+          fi
+
+      - name: Запустить агента
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DASHBOARD_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          ARGS=""
+          [ "${{ inputs.force_daily }}" = "true" ] && ARGS="$ARGS --force-daily"
+          [ "${{ inputs.force_monthly }}" = "true" ] && ARGS="$ARGS --force-monthly"
+          python -m agent.run --state state/state.json.gz --web-out site/data.json $ARGS
+          cp web/index.html web/app.js web/style.css site/
+
+      - name: Сохранить базу в ветку data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd state
+          git init -q -b data
+          git add state.json.gz
+          git -c user.name="market-agent" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -qm "state $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data
+
+      - name: Резервная копия базы
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-backup
+          path: state/state.json.gz
+          retention-days: 7
+          overwrite: true
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Не дать отключить расписание
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/run.yml/enable" || true

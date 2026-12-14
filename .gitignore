@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+data/
+state/
+site/
+web/data.json
+*.pyc

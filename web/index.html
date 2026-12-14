@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Рынок квартир Кишинёва · 999.md</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div>
+      <h1>Рынок квартир Кишинёва</h1>
+      <p class="sub" id="meta">Загрузка данных…</p>
+    </div>
+    <button class="ghost" id="themeBtn" title="Тема">◐</button>
+  </header>
+
+  <section class="filters" id="filters" aria-label="Фильтры"></section>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Цена за м² во времени</h2>
+        <p class="sub">Медиана по объявлениям в продаже, € за м². Полоса — средние 50 % объявлений.</p>
+      </div>
+      <div class="controls">
+        <div class="seg" id="gran"><button data-v="day" class="on">По дням</button><button data-v="month">По месяцам</button></div>
+        <div class="seg" id="range"><button data-v="90" class="on">90 дн.</button><button data-v="365">Год</button><button data-v="730">2 года</button></div>
+      </div>
+    </div>
+    <div class="chart-box tall"><canvas id="timeChart"></canvas></div>
+    <p class="note" id="timeNote"></p>
+    <h3>Количество объявлений в продаже</h3>
+    <div class="chart-box short"><canvas id="countChart"></canvas></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Цена за м² по параметру</h2>
+        <p class="sub" id="breakSub">Медиана сейчас и динамика крупнейших групп.</p>
+      </div>
+      <div class="controls"><label class="sel">Параметр <select id="dim"></select></label></div>
+    </div>
+    <div class="grid2">
+      <div><h3>Сейчас</h3><div class="chart-box" id="barBox"><canvas id="barChart"></canvas></div></div>
+      <div><h3>Во времени (5 крупнейших групп)</h3><div class="chart-box tall"><canvas id="dimTimeChart"></canvas></div><div class="legend" id="dimLegend"></div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Дисбалансы: цена за м² против похожих квартир</h2>
+        <p class="sub" id="imbSub"></p>
+      </div>
+      <div class="controls"><div class="seg" id="imbSide"><button data-v="cheap" class="on">Дешевле рынка</button><button data-v="exp">Дороже рынка</button></div></div>
+    </div>
+    <div class="table-wrap"><table id="imbTable"></table></div>
+  </section>
+
+  <footer class="sub">Данные: публичные объявления 999.md (продажа, Кишинёв мун.). Это цены предложений, а не сделок. Повторы одной квартиры склеены.</footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
