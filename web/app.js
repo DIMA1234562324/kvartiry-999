@@ -522,7 +522,7 @@
     $('#mapLegend').innerHTML = `<span class="ttl">€ за м²${byLoc ? ' (медиана района)' : ' (медиана зоны)'}</span>` +
       ramp.map((col, i) => `<span class="sw"><i style="background:${col}"></i><span>${lab(i)}</span></span>`).join('');
     $('#mapNote').textContent = `Размер зоны сейчас: ${dia >= 1000 ? fmt(dia / 1000, 1) + ' км' : fmt(dia) + ' м'}${state.hex === 'auto' ? ' (в режиме «Авто» зоны дробятся при приближении, на крупном масштабе в каждой видна её цена)' : ''}. Закрашены зоны, где ${minN === 1 ? 'есть хотя бы одно объявление' : `не меньше ${minN} объявлений`}. Наведите на зону, чтобы увидеть цену и число объявлений; колесо мыши масштабирует карту после клика по ней.`;
-    $('#mapSub').textContent = `Медиана € за м² по ${fmt(pts.length)} объявлениям в продаже${pts.length < active.length ? ` (у ${fmt(active.length - pts.length)} нет точки на карте)` : ''}. Линиями выделены районы, подписи — их медианная цена и число объявлений.`;
+    $('#mapSub').textContent = `Медиана € за м² по ${fmt(pts.length)} объявлениям в продаже${pts.length < active.length ? ` (у ${fmt(active.length - pts.length)} нет точки на карте)` : ''}. Линиями выделены границы районов, подписи — медианная цена района.`;
   }
 
   function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
