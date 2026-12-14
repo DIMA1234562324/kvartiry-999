@@ -31,12 +31,12 @@
       </div>
       <div class="controls">
         <div class="seg" id="mapColor"><button data-v="hex" class="on">По зонам</button><button data-v="loc">По районам</button></div>
-        <div class="seg" id="hexSize"><button data-v="350">350 м</button><button data-v="600" class="on">600 м</button><button data-v="1000">1 км</button></div>
+        <div class="seg" id="hexSize" title="Размер зоны"><button data-v="auto" class="on">Авто</button><button data-v="350">350 м</button><button data-v="600">600 м</button><button data-v="1000">1 км</button></div>
       </div>
     </div>
     <div class="map" id="map"></div>
     <div class="map-legend" id="mapLegend"></div>
-    <p class="note">Зона — шестиугольник выбранного размера; закрашены зоны, где есть хотя бы 3 объявления. Наведите на зону, чтобы увидеть цену и число объявлений. Колесо мыши масштабирует карту после клика по ней.</p>
+    <p class="note" id="mapNote"></p>
   </section>
 
   <section class="card">

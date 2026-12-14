@@ -101,6 +101,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .map-legend .sw span { margin-top: 3px; }
 .map-legend .ttl { margin-right: 10px; color: var(--text-primary); }
 .map-label { background: none; border: none; }
+.hex-val { background: none; border: none; }
+.hex-val div { transform: translate(-50%, -50%); font: 600 10.5px/1 system-ui, sans-serif; color: #191919; white-space: nowrap; pointer-events: none; }
+.hex-val.on-dark div { color: #ffffff; }
 .map .leaflet-tile-pane { filter: grayscale(1) contrast(0.85) brightness(1.08); }
 :root[data-theme="dark"] .map .leaflet-tile-pane { filter: grayscale(1) invert(1) contrast(0.8) brightness(0.9); }
 @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .map .leaflet-tile-pane { filter: grayscale(1) invert(1) contrast(0.8) brightness(0.9); } }

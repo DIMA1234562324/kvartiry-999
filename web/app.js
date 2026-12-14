@@ -375,7 +375,15 @@
   const toXY = (lat, lon) => [lon * KX, lat * KY];
   const toLL = (x, y) => [y / KY, x / KX];
   const HEX_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
-  let map, tileLayer, mapLayer, labels = [], fitted = false;
+  let map, tileLayer, mapLayer, labels = [], fitted = false, lastActive = [];
+  const HEX_STEPS = [60, 90, 130, 180, 250, 350, 500, 700, 1000, 1500, 2200];
+  const metersPerPx = () => (156543.03 * Math.cos((LAT0 * Math.PI) / 180)) / 2 ** map.getZoom();
+  // «Авто»: зона на экране всегда примерно 46 px — при приближении зоны дробятся до отдельных домов
+  function hexDia() {
+    if (state.hex !== 'auto') return state.hex;
+    const want = 46 * metersPerPx();
+    return HEX_STEPS.reduce((best, v) => (Math.abs(Math.log(v / want)) < Math.abs(Math.log(best / want)) ? v : best), HEX_STEPS[0]);
+  }
   // прячем подписи, которые налезают на подпись более крупного района
   function placeLabels() {
     const placed = [];
@@ -409,7 +417,8 @@
     map = L.map('map', { scrollWheelZoom: false, zoomControl: true, attributionControl: true, preferCanvas: false }).setView([47.015, 28.84], 12);
     map.on('click focus', () => map.scrollWheelZoom.enable());
     map.on('mouseout', () => map.scrollWheelZoom.disable());
-    map.on('zoomend moveend', placeLabels);
+    map.on('zoomend', () => (state.hex === 'auto' ? drawMap(lastActive) : placeLabels()));
+    map.on('moveend', placeLabels);
     setTiles();
   }
   function setTiles() {
@@ -427,13 +436,15 @@
   const colorFor = (v, br) => { let i = 0; while (i < br.length && v >= br[i]) i++; return (isDark() ? RAMP.slice().reverse() : RAMP)[i]; };
 
   function drawMap(active) {
+    lastActive = active;
     if (!window.L) { $('#map').innerHTML = '<p class="sub" style="padding:16px">Карта не загрузилась (нет доступа к библиотеке карт).</p>'; return; }
     if (!map) initMap();
     setTiles();
     if (mapLayer) map.removeLayer(mapLayer);
     mapLayer = L.layerGroup().addTo(map);
     const pts = active.filter((a) => a.lat && a.lon && a.ppm);
-    const dia = state.hex, s = dia / Math.sqrt(3);
+    const dia = hexDia(), s = dia / Math.sqrt(3);
+    const minN = dia >= 500 ? 3 : dia >= 180 ? 2 : 1;
     const cells = new Map(), locs = new Map();
     for (const a of pts) {
       const [x, y] = toXY(a.lat, a.lon), [q, r] = hexOf(x, y, s), k = q + ',' + r;
@@ -449,7 +460,7 @@
       c.main = Object.entries(c.loc).sort((x, y) => y[1] - x[1])[0][0];
     }
     const byLoc = state.mapColor === 'loc';
-    const shown = [...cells.values()].filter((c) => c.vals.length >= 3);
+    const shown = [...cells.values()].filter((c) => c.vals.length >= minN);
     const br = breaksFor(byLoc ? [...locs].filter(([, l]) => l.vals.length >= 10).map(([k]) => locMed.get(k)) : shown.map((c) => c.med));
     const surface = css('--surface-1');
 
@@ -463,6 +474,11 @@
           ? `<b>${escapeHtml(c.main)}: ${fmt(locMed.get(c.main))} €/м²</b><br>в этой зоне: ${fmt(c.med)} €/м², ${fmt(c.vals.length)} объявл.`
           : `<b>${fmt(c.med)} €/м²</b><br>${escapeHtml(c.main)} · ${fmt(c.vals.length)} объявл.<br>25–75 %: ${fmt(c.p25)}–${fmt(c.p75)}`,
         { sticky: true, className: 'hex-tip', direction: 'top', offset: [0, -6] });
+      if (!byLoc && dia / metersPerPx() >= 44) {
+        const dark = RAMP.indexOf(colorFor(v, br)) >= 4;   // на тёмной заливке — белый текст
+        mapLayer.addLayer(L.marker(toLL(...hexCenter(c.q, c.r, s)), { interactive: false, keyboard: false,
+          icon: L.divIcon({ className: 'hex-val' + (dark ? ' on-dark' : ''), html: `<div>${fmt(c.med)}</div>`, iconSize: [0, 0] }) }));
+      }
       poly.on('mouseover', () => poly.setStyle({ weight: 2, color: css('--text-primary') }));
       poly.on('mouseout', () => poly.setStyle({ weight: 1, color: surface }));
       mapLayer.addLayer(poly);
@@ -505,6 +521,7 @@
     const lab = (i) => (i === 0 ? `до ${fmt(br[0])}` : i === br.length ? `от ${fmt(br[i - 1])}` : `${fmt(br[i - 1])}–${fmt(br[i])}`);
     $('#mapLegend').innerHTML = `<span class="ttl">€ за м²${byLoc ? ' (медиана района)' : ' (медиана зоны)'}</span>` +
       ramp.map((col, i) => `<span class="sw"><i style="background:${col}"></i><span>${lab(i)}</span></span>`).join('');
+    $('#mapNote').textContent = `Размер зоны сейчас: ${dia >= 1000 ? fmt(dia / 1000, 1) + ' км' : fmt(dia) + ' м'}${state.hex === 'auto' ? ' (в режиме «Авто» зоны дробятся при приближении, на крупном масштабе в каждой видна её цена)' : ''}. Закрашены зоны, где ${minN === 1 ? 'есть хотя бы одно объявление' : `не меньше ${minN} объявлений`}. Наведите на зону, чтобы увидеть цену и число объявлений; колесо мыши масштабирует карту после клика по ней.`;
     $('#mapSub').textContent = `Медиана € за м² по ${fmt(pts.length)} объявлениям в продаже${pts.length < active.length ? ` (у ${fmt(active.length - pts.length)} нет точки на карте)` : ''}. Линиями выделены районы, подписи — их медианная цена и число объявлений.`;
   }
 
@@ -535,7 +552,7 @@
   // ---------- управление ----------
   function initState() {
     state = { sel: Object.fromEntries(DIMS.map((d) => [d.key, new Set()])), num: {}, gran: (state && state.gran) || 'day',
-      range: (state && state.range) || 90, hex: (state && state.hex) || 600, mapColor: (state && state.mapColor) || 'hex', dim: (state && state.dim) || 'rooms', side: (state && state.side) || 'cheap' };
+      range: (state && state.range) || 90, hex: (state && state.hex) || 'auto', mapColor: (state && state.mapColor) || 'hex', dim: (state && state.dim) || 'rooms', side: (state && state.side) || 'cheap' };
   }
   function seg(id, key, cast = (v) => v) {
     document.querySelectorAll(`#${id} button`).forEach((b) => (b.onclick = () => {
@@ -545,7 +562,7 @@
   }
   function setupControls() {
     seg('gran', 'gran'); seg('range', 'range', Number); seg('imbSide', 'side');
-    seg('hexSize', 'hex', Number); seg('mapColor', 'mapColor');
+    seg('hexSize', 'hex', (v) => (v === 'auto' ? 'auto' : Number(v))); seg('mapColor', 'mapColor');
     const sel = $('#dim');
     sel.innerHTML = DIMS.map((d) => `<option value="${d.key}">${d.name}</option>`).join('');
     sel.value = state.dim; sel.onchange = () => { state.dim = sel.value; update(); };
