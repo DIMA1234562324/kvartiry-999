@@ -2,7 +2,7 @@ name: market-agent
 
 on:
   schedule:
-    - cron: "17 */3 * * *"      # каждые 3 часа
+    - cron: "23 */3 * * *"      # каждые 3 часа (UTC)
   workflow_dispatch:
     inputs:
       force_daily:
@@ -98,8 +98,12 @@ jobs:
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
+      # GitHub выключает расписание после 60 дней без коммитов: раз в месяц продлеваем
       - name: Не дать отключить расписание
-        if: always()
+        if: always() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/run.yml/enable" || true
+        run: |
+          if [ "$(date -u +%d)" = "01" ] && [ "$(date -u +%H)" = "00" ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/run.yml/enable" || true
+          fi
