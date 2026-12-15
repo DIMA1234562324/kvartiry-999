@@ -13,6 +13,10 @@ on:
         description: "Прислать месячную сводку сейчас"
         type: boolean
         default: false
+      delay:
+        description: "Через сколько секунд запустить следующий раз (обычно 10560 = 2 ч 56 мин)"
+        type: string
+        default: "10560"
 
 permissions:
   contents: write     # сохранить базу в ветку data
@@ -100,10 +104,36 @@ jobs:
 
       # GitHub выключает расписание после 60 дней без коммитов: раз в месяц продлеваем
       - name: Не дать отключить расписание
-        if: always() && github.event_name == 'schedule'
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$(date -u +%d)" = "01" ] && [ "$(date -u +%H)" = "00" ]; then
+          if [ "$(date -u +%d)" = "01" ] && [ "$(date -u +%H)" -lt 3 ]; then
             gh api -X PUT "repos/${{ github.repository }}/actions/workflows/run.yml/enable" || true
+          fi
+
+  # Расписание GitHub срабатывает ненадёжно, поэтому каждый запуск сам
+  # ставит следующий: ждёт ~3 часа и запускает workflow заново.
+  next:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    permissions:
+      actions: write
+    steps:
+      - name: Подождать до следующего запуска
+        run: sleep "${{ inputs.delay || '10560' }}"
+      - name: Запустить следующий
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          busy=$(gh api "repos/$REPO/actions/workflows/run.yml/runs?per_page=20" \
+                 --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }} and .status != "completed")] | length')
+          if [ "$busy" = "0" ]; then
+            gh workflow run run.yml -R "$REPO" --ref main
+            echo "Следующий запуск поставлен"
+          else
+            echo "Уже есть запуск в очереди ($busy), новый не нужен"
           fi
