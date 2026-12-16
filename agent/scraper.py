@@ -40,6 +40,7 @@ query($input: Ads_SearchInput!) {
     ads {
       id title
       posted(input:{format:"2006-01-02T15:04", timezone:"Europe/Chisinau"})
+      reseted(input:{format:"2006-01-02T15:04", timezone:"Europe/Chisinau"})
       priceHistory(input:{pagination:{skip:0, limit:30}}) {
         history { priceValue priceCurrency date(input:{format:"2006-01-02T15:04", timezone:"Europe/Chisinau"}) }
       }
@@ -152,18 +153,28 @@ def fetch_all(log=print):
         if not batch or skip >= total + C.PAGE_SIZE:
             break
         time.sleep(C.REQUEST_PAUSE_SEC)
+    # пока шёл сбор, часть объявлений подняли наверх — они могли проскочить мимо страниц;
+    # ещё раз берём первую страницу, чтобы не счесть их снятыми
+    try:
+        for raw in gql(SEARCH_QUERY, {"input": _search_input(0)})["searchAds"]["ads"] or []:
+            if str(raw["id"]) not in seen:
+                seen.add(str(raw["id"]))
+                ad, lb = parse_ad(raw)
+                ads.append(ad)
+                for fid, m in lb.items():
+                    labels.setdefault(fid, {}).update(m)
+    except Exception as e:
+        log(f"  повторная первая страница не получена: {e}")
     return ads, total, labels
 
 
-def fetch_recent(known_price, page=50, max_pages=4, log=print):
-    """Быстрая проверка: самые свежие объявления (сортировка по дате).
-    Листает, пока на странице есть новые объявления или изменённые цены.
-    known_price: {id: последняя известная цена}. Возвращает (объявления, справочник названий)."""
+def fetch_recent(since, page=100, max_pages=15, log=print):
+    """Быстрая проверка. Выдача отсортирована по дате поднятия (reseted): сверху новые
+    и только что поднятые объявления. Листаем, пока не дойдём до поднятых раньше since
+    (строка "ГГГГ-ММ-ДДTЧЧ:ММ" по Кишинёву). Возвращает (объявления, справочник названий)."""
     ads, labels, seen = [], {}, set()
     for n in range(max_pages):
-        res = gql(SEARCH_QUERY, {"input": _search_input(n * page, page)})["searchAds"]
-        batch = res["ads"] or []
-        fresh = 0
+        batch = gql(SEARCH_QUERY, {"input": _search_input(n * page, page)})["searchAds"]["ads"] or []
         for raw in batch:
             if str(raw["id"]) in seen:
                 continue
@@ -172,9 +183,7 @@ def fetch_recent(known_price, page=50, max_pages=4, log=print):
             ads.append(ad)
             for fid, m in lb.items():
                 labels.setdefault(fid, {}).update(m)
-            if known_price.get(ad["id"]) != ad.get("price"):
-                fresh += 1
-        if not batch or fresh == 0:
+        if not batch or (batch[-1].get("reseted") or "") < since:
             break
         time.sleep(C.REQUEST_PAUSE_SEC)
     return ads, labels

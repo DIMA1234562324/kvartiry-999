@@ -8,6 +8,7 @@ import html
 import json
 import os
 import sys
+import time
 from zoneinfo import ZoneInfo
 
 from . import analysis as A
@@ -142,6 +143,7 @@ def process_alerts(ctx, imb, bootstrap):
     for aid in todo:
         remember(aid)
     st["alerted_sig"] = [list(x) for x in sigs][-20000:]
+    store.period(st)["alerts"] += len(todo)
     return len(todo)
 
 
@@ -149,7 +151,8 @@ def process_alerts(ctx, imb, bootstrap):
 
 def daily_summary(ctx, imb):
     st, ads, today = ctx.state, ctx.state["ads"], ctx.today
-    since = st["sent"].get("daily") or (today - dt.timedelta(days=1)).isoformat()
+    per = store.period(st)
+    since = (per.get("since") or "")[:16]
     start = today - dt.timedelta(days=95)
     vals = A.daily_values(ads, start, today)
     ser = A.series(vals)
@@ -159,30 +162,52 @@ def daily_summary(ctx, imb):
         p = by_day.get((today - dt.timedelta(days=days_ago)).isoformat())
         return p["median"] if p else None
 
+    def median(xs):
+        xs = sorted(xs)
+        return xs[len(xs) // 2] if xs else None
+
+    def cur_ppm(r):
+        return A.ppm(r, r["prices"][-1][1]) if r.get("prices") and r.get("area") else None
+
     m0 = med(0)
     active = [r for r in ads.values() if r.get("active")]
-    unique = sum(1 for r in active if A.valid(r))
-    new = sum(1 for r in ads.values() if r.get("seen", "") > since and r.get("seen") != st["tracking_since"])
-    gone = sum(1 for r in ads.values() if r.get("gone", "") > since)
-    drops = rises = 0
-    for r in active:
-        pts = r["prices"]
-        for i in range(1, len(pts)):
-            if pts[i][0][:10] > since:
-                drops += pts[i][1] < pts[i - 1][1]
-                rises += pts[i][1] > pts[i - 1][1]
+    unique = [r for r in active if A.valid(r)]
+
+    # за сутки: добавлено / снято / изменения цен
+    new_ids = [a for a in per["new"] if a in ads]
+    new_unique = [a for a in new_ids if ads[a].get("active") and A.valid(ads[a])]
+    removed = [a for a in per["removed"] if a in ads and not ads[a].get("active")]
+    removed_unique = [a for a in removed if not ads[a].get("dup_of")]
+    ch = [(a, o, n) for a, (o, n) in per["price"].items() if a in ads and o and n and o != n]
+    downs = [(a, n / o - 1) for a, o, n in ch if n < o]
+    ups = [(a, n / o - 1) for a, o, n in ch if n > o]
+    new_ppm = median([v for v in (cur_ppm(ads[a]) for a in new_unique) if v])
+    rm_ppm = median([v for v in (cur_ppm(ads[a]) for a in removed_unique) if v])
     n_cheap = sum(1 for i in imb.values() if A.is_cheap(i))
     n_exp = sum(1 for i in imb.values() if A.is_expensive(i))
+    price_all = median([r["prices"][-1][1] for r in unique if r.get("prices")])
 
     d_iso = today.isoformat()
     d30 = (today - dt.timedelta(days=30)).isoformat()
     rooms_now = A.segment_medians(ads, d_iso, lambda r: r["c"].get("rooms"))
     rooms_30 = A.segment_medians(ads, d30, lambda r: r["c"].get("rooms"))
+    loc_now = A.segment_medians(ads, d_iso, A.loc)
+    loc_30 = A.segment_medians(ads, d30, A.loc)
 
+    period_txt = (f"с {since[11:16]} {since[8:10]}.{since[5:7]}" if len(since) >= 16 else "за сутки")
     lines = [f"📊 <b>Квартиры в Кишинёве — {today.strftime('%d.%m.%Y')}</b>",
-             f"В продаже: <b>{fmt(unique)}</b> уникальных квартир ({fmt(len(active))} объявл. с повторами)"
-             + (f" (новых {fmt(new)}, снято {fmt(gone)})" if since >= st["tracking_since"] else ""),
-             f"Медиана: <b>{fmt(m0)} €/м²</b>",
+             f"<i>Изменения {period_txt} по сейчас</i>", "",
+             f"➕ Добавлено: <b>{fmt(len(new_ids))}</b> объявл. (новых квартир без повторов: {fmt(len(new_unique))})"
+             + (f", медиана {fmt(new_ppm)} €/м²" if new_ppm else ""),
+             f"➖ Снято: <b>{fmt(len(removed))}</b> объявл. (квартир: {fmt(len(removed_unique))})"
+             + (f", медиана {fmt(rm_ppm)} €/м²" if rm_ppm else ""),
+             f"✏️ Цена изменилась: <b>{fmt(len(ch))}</b>"
+             + (f" — снижена у {len(downs)} (в среднем {fpct(median([d for _, d in downs]) * 100)})" if downs else "")
+             + (f", повышена у {len(ups)} ({fpct(median([d for _, d in ups]) * 100)})" if ups else ""),
+             f"🔔 Уведомлений о дисбалансах: {fmt(per.get('alerts', 0))}",
+             "",
+             f"В продаже: <b>{fmt(len(unique))}</b> квартир ({fmt(len(active))} объявл. с повторами)",
+             f"Медиана: <b>{fmt(m0)} €/м²</b>, квартира — {fmt(price_all)} €",
              f"  за день {fpct(A.pct(m0, med(1)))} · за неделю {fpct(A.pct(m0, med(7)))} · за 30 дн. {fpct(A.pct(m0, med(30)))}",
              "", "<b>По комнатам</b> (€/м², изменение за 30 дн.):"]
     for code in ROOMS_ORDER:
@@ -190,8 +215,17 @@ def daily_summary(ctx, imb):
             v, n = rooms_now[code]
             old = rooms_30.get(code, (None, 0))[0]
             lines.append(f"  {ROOMS_SHORT[code]}: {fmt(v)} ({fpct(A.pct(v, old))}), {fmt(n)} шт.")
-    lines += ["", f"Цены снижены: {drops}, повышены: {rises}",
-              f"Дисбалансы сейчас: 🟢 {n_cheap} дешевле рынка · 🔴 {n_exp} дороже"]
+    lines += ["", "<b>Крупные районы</b> (€/м², за 30 дн.):"]
+    for k, (v, n) in sorted(loc_now.items(), key=lambda kv: -kv[1][1])[:6]:
+        old = loc_30.get(k, (None, 0))[0]
+        lines.append(f"  {html.escape(str(ctx.label('loc', k) or k))}: {fmt(v)} ({fpct(A.pct(v, old))}), {fmt(n)} шт.")
+    if downs:
+        lines += ["", "<b>Сильнее всего подешевели:</b>"]
+        for aid, d in sorted(downs, key=lambda x: x[1])[:3]:
+            o, n = per["price"][aid]
+            lines.append(f'  {fpct(d * 100)}: {fmt(o)} → {fmt(n)} € — {describe(ctx, ads[aid])} '
+                         f'<a href="https://999.md/ru/{aid}">открыть</a>')
+    lines += ["", f"Дисбалансы сейчас: 🟢 {n_cheap} дешевле рынка · 🔴 {n_exp} дороже"]
     if st["tracking_since"] > (today - dt.timedelta(days=30)).isoformat():
         lines.append(f"\n<i>Наблюдения идут с {st['tracking_since']}; более ранние значения восстановлены "
                      "по истории цен объявлений, которые ещё в продаже.</i>")
@@ -206,6 +240,7 @@ def daily_summary(ctx, imb):
         telegram.send_photo(png)
     telegram.send_text("\n".join(lines))
     st["sent"]["daily"] = today.isoformat()
+    store.reset_period(st, ctx.now.strftime("%Y-%m-%dT%H:%M"))
 
 
 # ---------------- ежемесячная сводка ----------------
@@ -335,6 +370,38 @@ def export_web(ctx, imb, path):
 
 # ---------------- main ----------------
 
+def last_full(state):
+    full = [r["at"] for r in state.get("runs") or [] if r.get("complete")]
+    return dt.datetime.fromisoformat(full[-1]) if full else None
+
+
+def decide(state, now):
+    """Полный сбор раз в сутки: в окне перед сводкой (с 9:45) или если его не было больше 26 часов."""
+    lf = last_full(state)
+    if lf is None or now - lf > dt.timedelta(hours=26):
+        return "full"
+    h, m = C.FULL_SCRAPE_AT
+    window = now.replace(hour=h, minute=m, second=0, microsecond=0) - dt.timedelta(minutes=7)
+    return "full" if now >= window and lf < window else "quick"
+
+
+def summary_due(state, now):
+    """Сводку шлёт полный сбор: если сегодня её ещё не было и уже около 10:00 или позже."""
+    if state["sent"].get("daily") == now.date().isoformat():
+        return False
+    return now >= now.replace(hour=C.DAILY_SUMMARY_HOUR, minute=0, second=0, microsecond=0) - dt.timedelta(minutes=20)
+
+
+def wait_until_summary_time():
+    """Полный сбор заканчивается чуть раньше 10:00 — ждём ровно до 10:00."""
+    now = dt.datetime.now(ZoneInfo(C.TIMEZONE)).replace(tzinfo=None)
+    at = now.replace(hour=C.DAILY_SUMMARY_HOUR, minute=0, second=0, microsecond=0)
+    if now < at:
+        secs = (at - now).total_seconds()
+        print(f"Жду до {at:%H:%M} для сводки ({secs / 60:.0f} мин)")
+        time.sleep(secs)
+
+
 def quick_check(ctx, args, now_s):
     """Свежие объявления → дисбалансы → Telegram. Без сводок и панели.
     Код выхода 10 — состояние стоит сохранить (были уведомления)."""
@@ -342,8 +409,14 @@ def quick_check(ctx, args, now_s):
     if not state["ads"]:
         print("Базы ещё нет — сначала нужен полный сбор")
         return 0
-    known = {aid: (r["prices"][-1][1] if r.get("prices") else None) for aid, r in state["ads"].items()}
-    ads, labels = scraper.fetch_recent(known)
+    lf = last_full(state)
+    mark = state.get("quick_mark") or (lf.strftime("%Y-%m-%dT%H:%M") if lf else now_s)
+    if lf and mark < lf.strftime("%Y-%m-%dT%H:%M"):
+        mark = lf.strftime("%Y-%m-%dT%H:%M")
+    # запас 5 минут: объявление могли поднять в ту же минуту, что и прошлая проверка
+    since = (dt.datetime.fromisoformat(mark) - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
+    ads, labels = scraper.fetch_recent(since)
+    state["quick_mark"] = now_s
     ch = store.update(state, ads, None, labels, now_s, partial=True)
     sent = 0
     if ch["new"] or ch["price_changes"]:
@@ -351,7 +424,7 @@ def quick_check(ctx, args, now_s):
         sent = process_alerts(ctx, imb, False)
     state["quick"] = {"at": now_s, "checked": len(ads), "new": len(ch["new"]),
                       "price_changes": len(ch["price_changes"]), "sent": sent}
-    print(f"{now_s} быстрая проверка: просмотрено {len(ads)}, новых {len(ch['new'])}, "
+    print(f"{now_s} быстрая проверка (поднятые с {since[11:]}): просмотрено {len(ads)}, новых {len(ch['new'])}, "
           f"изменений цен {len(ch['price_changes'])}, уведомлений {sent}")
     if telegram.ERRORS:
         print(f"Ошибок Telegram: {len(telegram.ERRORS)}; первая: {telegram.ERRORS[0]}")
@@ -368,6 +441,8 @@ def main():
     ap.add_argument("--force-monthly", action="store_true")
     ap.add_argument("--quick", action="store_true",
                     help="быстрая проверка только свежих объявлений: сразу прислать новые дисбалансы")
+    ap.add_argument("--decide", action="store_true",
+                    help="напечатать full или quick: нужен ли сейчас полный сбор (раз в сутки перед 10:00)")
     args = ap.parse_args()
 
     now = dt.datetime.now(ZoneInfo(C.TIMEZONE)).replace(tzinfo=None)
@@ -376,6 +451,9 @@ def main():
     bootstrap = not state["ads"]
     ctx = Ctx(state, now)
 
+    if args.decide:
+        print(decide(state, now))
+        return 0
     if args.quick:
         return quick_check(ctx, args, now_s)
 
@@ -404,7 +482,9 @@ def main():
     if telegram.ERRORS:
         print(f"Ошибок Telegram: {len(telegram.ERRORS)}; первая: {telegram.ERRORS[0]}")
 
-    if args.force_daily or bootstrap or (now.hour >= C.DAILY_SUMMARY_HOUR and state["sent"].get("daily") != now.date().isoformat()):
+    if args.force_daily or bootstrap or summary_due(state, now):
+        wait_until_summary_time()
+        ctx.now = dt.datetime.now(ZoneInfo(C.TIMEZONE)).replace(tzinfo=None)
         daily_summary(ctx, imb)
     first_of_month = now.date().replace(day=1)
     last_month = (first_of_month - dt.timedelta(days=1)).strftime("%Y-%m")

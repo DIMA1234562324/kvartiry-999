@@ -75,7 +75,9 @@ PRICE_MIN = 5000                 # €
 
 # ---------- Сводки ----------
 TIMEZONE = "Europe/Chisinau"
-DAILY_SUMMARY_HOUR = int(os.getenv("DAILY_SUMMARY_HOUR", 9))   # после 9:00 по Кишинёву
+DAILY_SUMMARY_HOUR = int(os.getenv("DAILY_SUMMARY_HOUR", 10))  # сводка в 10:00 по Кишинёву
+FULL_SCRAPE_AT = (9, 52)          # полный сбор раз в сутки: начать в 9:52, чтобы к 10:00 закончить
+MISSES_TO_REMOVE = 1              # полный сбор раз в сутки: нет объявления — значит снято
 HISTORY_DAYS_EXPORT = 730        # сколько дней истории отдавать в веб-панель
 DASHBOARD_URL = os.getenv("DASHBOARD_URL", "")
 

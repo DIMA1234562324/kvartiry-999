@@ -2,7 +2,7 @@ name: market-agent
 
 on:
   schedule:
-    - cron: "23 */3 * * *"      # каждые 3 часа (UTC)
+    - cron: "37 */6 * * *"      # запасной вариант, если цепочка запусков оборвётся
   workflow_dispatch:
     inputs:
       force_daily:
@@ -13,10 +13,15 @@ on:
         description: "Прислать месячную сводку сейчас"
         type: boolean
         default: false
-      delay:
-        description: "Через сколько секунд запустить следующий полный сбор (обычно 10560 = 2 ч 56 мин)"
+      mode:
+        description: "auto — полный сбор раз в сутки перед 10:00, иначе быстрые проверки"
+        type: choice
+        options: [auto, full, quick]
+        default: auto
+      max_loop:
+        description: "Сколько секунд делать быстрые проверки в одном запуске (не больше ~5 ч 45 мин)"
         type: string
-        default: "10560"
+        default: "20700"
       quick_every:
         description: "Как часто между полными сборами проверять свежие объявления, секунд"
         type: string
@@ -60,7 +65,19 @@ jobs:
             echo "Ветки data ещё нет — первый запуск"
           fi
 
+      - name: Решить, нужен ли полный сбор
+        id: decide
+        run: |
+          mode="${{ inputs.mode }}"
+          [ "${{ inputs.force_daily }}" = "true" ] || [ "${{ inputs.force_monthly }}" = "true" ] && mode=full
+          if [ -z "$mode" ] || [ "$mode" = "auto" ]; then
+            mode=$(python -m agent.run --decide --state state/state.json.gz)
+          fi
+          echo "Режим: $mode"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
       - name: Запустить агента
+        if: steps.decide.outputs.mode == 'full'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -74,6 +91,7 @@ jobs:
           cp web/index.html web/app.js web/style.css site/
 
       - name: Сохранить базу в ветку data
+        if: steps.decide.outputs.mode == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -85,6 +103,7 @@ jobs:
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data
 
       - name: Резервная копия базы
+        if: steps.decide.outputs.mode == 'full'
         uses: actions/upload-artifact@v4
         with:
           name: state-backup
@@ -93,17 +112,20 @@ jobs:
           overwrite: true
 
       - uses: actions/configure-pages@v5
+        if: steps.decide.outputs.mode == 'full'
       - uses: actions/upload-pages-artifact@v4
+        if: steps.decide.outputs.mode == 'full'
         with:
           path: site
       - id: deploy
+        if: steps.decide.outputs.mode == 'full'
         uses: actions/deploy-pages@v4
         continue-on-error: true
       - name: Подождать и повторить публикацию
-        if: steps.deploy.outcome == 'failure'
+        if: steps.decide.outputs.mode == 'full' && steps.deploy.outcome == 'failure'
         run: sleep 45
       - id: deploy2
-        if: steps.deploy.outcome == 'failure'
+        if: steps.decide.outputs.mode == 'full' && steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
       # GitHub выключает расписание после 60 дней без коммитов: раз в месяц продлеваем
@@ -116,14 +138,15 @@ jobs:
             gh api -X PUT "repos/${{ github.repository }}/actions/workflows/run.yml/enable" || true
           fi
 
-  # Между полными сборами каждые 5 минут проверяем самые свежие объявления
-  # и сразу присылаем новые дисбалансы. Затем запускаем следующий полный сбор
-  # (расписание GitHub для этого репозитория не срабатывает).
+  # Между полными сборами (раз в сутки) каждые 5 минут проверяем самые свежие
+  # объявления и сразу присылаем новые дисбалансы. Когда пора делать полный сбор
+  # (9:52 по Кишинёву) или запуск подходит к лимиту GitHub в 6 часов,
+  # запускаем workflow заново — он сам решит, что делать.
   next:
     needs: run
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 355
     permissions:
       contents: write
       actions: write
@@ -142,11 +165,11 @@ jobs:
           DASHBOARD_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
           PYTHONUNBUFFERED: "1"
           GH_TOKEN: ${{ github.token }}
-          DELAY: ${{ inputs.delay || '10560' }}
+          MAX_LOOP: ${{ inputs.max_loop || '20700' }}
           EVERY: ${{ inputs.quick_every || '300' }}
         run: |
           mkdir -p state
-          end=$(( $(date +%s) + DELAY ))
+          end=$(( $(date +%s) + MAX_LOOP ))
           save_state() {
             ( cd state && rm -rf .git && git init -q -b data && git add state.json.gz &&
               git -c user.name="market-agent" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -154,19 +177,21 @@ jobs:
               git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data ) \
               && echo "  база сохранена" || echo "  не удалось сохранить базу"
           }
+          # база меняется только полным сбором (он сейчас не идёт) и нами самими
+          git fetch -q --depth=1 origin data && git show origin/data:state.json.gz > state/state.json.gz
           while [ "$(date +%s)" -lt "$end" ]; do
-            # базу берём свежую: её мог обновить полный сбор
-            if git fetch -q --depth=1 origin data 2>/dev/null; then
-              git show origin/data:state.json.gz > state/state.json.gz
-              set +e; python -m agent.run --quick --state state/state.json.gz; rc=$?; set -e
-              [ "$rc" = "10" ] && save_state
+            set +e; python -m agent.run --quick --state state/state.json.gz; rc=$?; set -e
+            [ "$rc" = "10" ] && save_state
+            if [ "$(python -m agent.run --decide --state state/state.json.gz)" = "full" ]; then
+              echo "Пора делать полный сбор"; break
             fi
             left=$(( end - $(date +%s) ))
             [ "$left" -le 0 ] && break
             sleep $(( left < EVERY ? left : EVERY ))
           done
+          save_state   # запомнить, докуда проверено, для следующего запуска
 
-      - name: Запустить следующий полный сбор
+      - name: Запустить следующий запуск
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}

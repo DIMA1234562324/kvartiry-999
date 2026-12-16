@@ -60,6 +60,33 @@ def mark_duplicates(ads):
             ads[other]["dup_of"] = ids[0]
 
 
+def period(state, now=None):
+    """Счётчики с последней ежедневной сводки: новые, снятые, изменения цен, уведомления."""
+    p = state.get("period")
+    if not p:
+        p = state["period"] = {"since": now or (state.get("runs") or [{}])[-1].get("at"),
+                               "new": [], "removed": [], "price": {}, "alerts": 0}
+    return p
+
+
+def reset_period(state, now):
+    state["period"] = {"since": now, "new": [], "removed": [], "price": {}, "alerts": 0}
+
+
+def _note(state, now, new_ids, removed, price_changes):
+    p = period(state, now)
+    have = set(p["new"])
+    p["new"] += [a for a in new_ids if a not in have]
+    had = set(p["removed"])
+    p["removed"] += [a for a in removed if a not in had]   # вернувшиеся отсеиваются в сводке
+    for aid, old, new in price_changes:
+        first = p["price"].get(aid, [old, new])[0]
+        if first == new:
+            p["price"].pop(aid, None)          # цена вернулась к прежней — не изменение
+        else:
+            p["price"][aid] = [first, new]
+
+
 def update(state, scraped, total, labels, now, partial=False):
     """Вливает результат сбора в состояние. Возвращает сводку изменений.
     partial=True — быстрая проверка свежих объявлений: снятые не отмечаем, журнал запусков не трогаем."""
@@ -97,18 +124,20 @@ def update(state, scraped, total, labels, now, partial=False):
     removed = []
     if partial:
         mark_duplicates(ads)
+        _note(state, now, new_ids, removed, price_changes)
         return {"new": new_ids, "removed": removed, "price_changes": price_changes, "complete": False}
     complete = total and len(scraped) >= C.MIN_FETCH_SHARE * total
     if complete:
         for aid, rec in ads.items():
             if rec.get("active") and aid not in seen_ids:
                 rec["miss"] = rec.get("miss", 0) + 1
-                if rec["miss"] >= 2:          # пропало два сбора подряд — считаем снятым
+                if rec["miss"] >= C.MISSES_TO_REMOVE:   # нет в полном сборе — считаем снятым
                     rec["active"] = False
                     rec["gone"] = today
                     removed.append(aid)
 
     mark_duplicates(ads)
+    _note(state, now, new_ids, removed, price_changes)
     state["runs"] = (state.get("runs") or [])[-60:] + [
         {"at": now, "total": total, "fetched": len(scraped), "new": len(new_ids),
          "removed": len(removed), "price_changes": len(price_changes), "complete": bool(complete)}]
