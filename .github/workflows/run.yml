@@ -14,9 +14,13 @@ on:
         type: boolean
         default: false
       delay:
-        description: "Через сколько секунд запустить следующий раз (обычно 10560 = 2 ч 56 мин)"
+        description: "Через сколько секунд запустить следующий полный сбор (обычно 10560 = 2 ч 56 мин)"
         type: string
         default: "10560"
+      quick_every:
+        description: "Как часто между полными сборами проверять свежие объявления, секунд"
+        type: string
+        default: "300"
 
 permissions:
   contents: write     # сохранить базу в ветку data
@@ -112,19 +116,58 @@ jobs:
             gh api -X PUT "repos/${{ github.repository }}/actions/workflows/run.yml/enable" || true
           fi
 
-  # Расписание GitHub срабатывает ненадёжно, поэтому каждый запуск сам
-  # ставит следующий: ждёт ~3 часа и запускает workflow заново.
+  # Между полными сборами каждые 5 минут проверяем самые свежие объявления
+  # и сразу присылаем новые дисбалансы. Затем запускаем следующий полный сбор
+  # (расписание GitHub для этого репозитория не срабатывает).
   next:
     needs: run
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 200
     permissions:
+      contents: write
       actions: write
     steps:
-      - name: Подождать до следующего запуска
-        run: sleep "${{ inputs.delay || '10560' }}"
-      - name: Запустить следующий
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: Быстрые проверки свежих объявлений
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DASHBOARD_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          PYTHONUNBUFFERED: "1"
+          GH_TOKEN: ${{ github.token }}
+          DELAY: ${{ inputs.delay || '10560' }}
+          EVERY: ${{ inputs.quick_every || '300' }}
+        run: |
+          mkdir -p state
+          end=$(( $(date +%s) + DELAY ))
+          save_state() {
+            ( cd state && rm -rf .git && git init -q -b data && git add state.json.gz &&
+              git -c user.name="market-agent" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                  commit -qm "state $(date -u +%FT%TZ) (быстрая проверка)" &&
+              git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data ) \
+              && echo "  база сохранена" || echo "  не удалось сохранить базу"
+          }
+          while [ "$(date +%s)" -lt "$end" ]; do
+            # базу берём свежую: её мог обновить полный сбор
+            if git fetch -q --depth=1 origin data 2>/dev/null; then
+              git show origin/data:state.json.gz > state/state.json.gz
+              set +e; python -m agent.run --quick --state state/state.json.gz; rc=$?; set -e
+              [ "$rc" = "10" ] && save_state
+            fi
+            left=$(( end - $(date +%s) ))
+            [ "$left" -le 0 ] && break
+            sleep $(( left < EVERY ? left : EVERY ))
+          done
+
+      - name: Запустить следующий полный сбор
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

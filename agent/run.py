@@ -335,6 +335,30 @@ def export_web(ctx, imb, path):
 
 # ---------------- main ----------------
 
+def quick_check(ctx, args, now_s):
+    """Свежие объявления → дисбалансы → Telegram. Без сводок и панели.
+    Код выхода 10 — состояние стоит сохранить (были уведомления)."""
+    state = ctx.state
+    if not state["ads"]:
+        print("Базы ещё нет — сначала нужен полный сбор")
+        return 0
+    known = {aid: (r["prices"][-1][1] if r.get("prices") else None) for aid, r in state["ads"].items()}
+    ads, labels = scraper.fetch_recent(known)
+    ch = store.update(state, ads, None, labels, now_s, partial=True)
+    sent = 0
+    if ch["new"] or ch["price_changes"]:
+        imb = A.find_imbalances(state["ads"])
+        sent = process_alerts(ctx, imb, False)
+    state["quick"] = {"at": now_s, "checked": len(ads), "new": len(ch["new"]),
+                      "price_changes": len(ch["price_changes"]), "sent": sent}
+    print(f"{now_s} быстрая проверка: просмотрено {len(ads)}, новых {len(ch['new'])}, "
+          f"изменений цен {len(ch['price_changes'])}, уведомлений {sent}")
+    if telegram.ERRORS:
+        print(f"Ошибок Telegram: {len(telegram.ERRORS)}; первая: {telegram.ERRORS[0]}")
+    store.save(state, args.state)
+    return 10 if sent else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", default="data/state.json.gz")
@@ -342,6 +366,8 @@ def main():
     ap.add_argument("--no-scrape", action="store_true", help="не ходить на сайт, только пересчитать")
     ap.add_argument("--force-daily", action="store_true")
     ap.add_argument("--force-monthly", action="store_true")
+    ap.add_argument("--quick", action="store_true",
+                    help="быстрая проверка только свежих объявлений: сразу прислать новые дисбалансы")
     args = ap.parse_args()
 
     now = dt.datetime.now(ZoneInfo(C.TIMEZONE)).replace(tzinfo=None)
@@ -349,6 +375,9 @@ def main():
     state = store.load(args.state, now.date().isoformat())
     bootstrap = not state["ads"]
     ctx = Ctx(state, now)
+
+    if args.quick:
+        return quick_check(ctx, args, now_s)
 
     if not args.no_scrape:
         print("Собираю объявления с 999.md…")

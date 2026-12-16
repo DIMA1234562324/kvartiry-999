@@ -60,8 +60,9 @@ def mark_duplicates(ads):
             ads[other]["dup_of"] = ids[0]
 
 
-def update(state, scraped, total, labels, now):
-    """Вливает результат сбора в состояние. Возвращает сводку изменений."""
+def update(state, scraped, total, labels, now, partial=False):
+    """Вливает результат сбора в состояние. Возвращает сводку изменений.
+    partial=True — быстрая проверка свежих объявлений: снятые не отмечаем, журнал запусков не трогаем."""
     today = now[:10]
     ads = state["ads"]
     for fid, m in labels.items():
@@ -94,6 +95,9 @@ def update(state, scraped, total, labels, now):
             price_changes.append((aid, old_price, new_price))
 
     removed = []
+    if partial:
+        mark_duplicates(ads)
+        return {"new": new_ids, "removed": removed, "price_changes": price_changes, "complete": False}
     complete = total and len(scraped) >= C.MIN_FETCH_SHARE * total
     if complete:
         for aid, rec in ads.items():

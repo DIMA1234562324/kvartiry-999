@@ -56,13 +56,13 @@ query($input: GetCategoryRequestInput!) {
 }"""
 
 
-def _search_input(skip):
+def _search_input(skip, limit=None):
     return {
         "subCategoryId": C.SUBCATEGORY_ID,
         "source": "AD_SOURCE_DESKTOP",
         "currency": "CURRENCY_ADS_EUR",
         "sort": "SORT_ADS_DATE_DESC",
-        "pagination": {"skip": skip, "limit": C.PAGE_SIZE},
+        "pagination": {"skip": skip, "limit": limit or C.PAGE_SIZE},
         "filters": [
             {"filterId": 16, "features": [{"featureId": 1, "optionIds": [C.OFFER_SALE]}]},
             {"filterId": 32, "features": [{"featureId": 7, "optionIds": [C.REGION_CHISINAU]}]},
@@ -153,3 +153,28 @@ def fetch_all(log=print):
             break
         time.sleep(C.REQUEST_PAUSE_SEC)
     return ads, total, labels
+
+
+def fetch_recent(known_price, page=50, max_pages=4, log=print):
+    """Быстрая проверка: самые свежие объявления (сортировка по дате).
+    Листает, пока на странице есть новые объявления или изменённые цены.
+    known_price: {id: последняя известная цена}. Возвращает (объявления, справочник названий)."""
+    ads, labels, seen = [], {}, set()
+    for n in range(max_pages):
+        res = gql(SEARCH_QUERY, {"input": _search_input(n * page, page)})["searchAds"]
+        batch = res["ads"] or []
+        fresh = 0
+        for raw in batch:
+            if str(raw["id"]) in seen:
+                continue
+            seen.add(str(raw["id"]))
+            ad, lb = parse_ad(raw)
+            ads.append(ad)
+            for fid, m in lb.items():
+                labels.setdefault(fid, {}).update(m)
+            if known_price.get(ad["id"]) != ad.get("price"):
+                fresh += 1
+        if not batch or fresh == 0:
+            break
+        time.sleep(C.REQUEST_PAUSE_SEC)
+    return ads, labels
