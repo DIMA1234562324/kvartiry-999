@@ -33,21 +33,27 @@ def gql(query, variables=None, retries=4):
 
 
 _FEATURE_FIELDS = "\n".join(f"{k}: feature(id:{v}){{ value }}" for k, v in C.FEATURES.items())
-SEARCH_QUERY = """
-query($input: Ads_SearchInput!) {
-  searchAds(input: $input) {
-    count
-    ads {
+_AD_FIELDS = """
       id title
       posted(input:{format:"2006-01-02T15:04", timezone:"Europe/Chisinau"})
       reseted(input:{format:"2006-01-02T15:04", timezone:"Europe/Chisinau"})
       priceHistory(input:{pagination:{skip:0, limit:30}}) {
         history { priceValue priceCurrency date(input:{format:"2006-01-02T15:04", timezone:"Europe/Chisinau"}) }
       }
-      %s
+      %s""" % _FEATURE_FIELDS
+SEARCH_QUERY = """
+query($input: Ads_SearchInput!) {
+  searchAds(input: $input) {
+    count
+    ads { %s
     }
   }
-}""" % _FEATURE_FIELDS
+}""" % _AD_FIELDS
+ADVERT_QUERY = """
+query($i: AdvertInput!) {
+  advert(input: $i) { state isExpired %s
+  }
+}""" % _AD_FIELDS
 
 FILTERS_QUERY = """
 query($input: GetCategoryRequestInput!) {
@@ -187,3 +193,11 @@ def fetch_recent(since, page=100, max_pages=15, log=print):
             break
         time.sleep(C.REQUEST_PAUSE_SEC)
     return ads, labels
+
+
+def fetch_one(aid):
+    """Свежие данные одного объявления. None — объявление снято, скрыто или истекло."""
+    raw = gql(ADVERT_QUERY, {"i": {"id": str(aid)}}).get("advert")
+    if not raw or raw.get("state") != "AD_STATE_PUBLIC" or raw.get("isExpired"):
+        return None
+    return parse_ad(raw)[0]

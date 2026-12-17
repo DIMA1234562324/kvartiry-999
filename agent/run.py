@@ -81,12 +81,81 @@ def alert_text(ctx, aid, rec, info):
     return "\n".join(lines)
 
 
+def _minutes_since(ts, now):
+    try:
+        return (now - dt.datetime.fromisoformat(ts)).total_seconds() / 60
+    except (TypeError, ValueError):
+        return 1e9
+
+
+def confirm_on_site(ctx, aid):
+    """Перед уведомлением перепроверяем объявление на сайте.
+    True — можно слать; False — отложить (цена только что изменилась или не та, что у нас)."""
+    try:
+        fresh = scraper.fetch_one(aid)
+    except Exception as e:
+        print(f"  не удалось перепроверить {aid}: {e}")
+        return False
+    rec = ctx.state["ads"][aid]
+    now_s = ctx.now.strftime("%Y-%m-%dT%H:%M")
+    if fresh is None:
+        rec["active"], rec["gone"] = False, now_s[:10]
+        return False
+    if fresh.get("price") != rec["prices"][-1][1]:
+        store.update(ctx.state, [fresh], None, {}, now_s, partial=True)
+        print(f"  {aid}: цена на сайте уже {fresh.get('price')}, пересчитаю в следующий раз")
+        return False
+    changed = max([h[0] for h in fresh["history"]] + [fresh.get("posted") or ""])
+    if _minutes_since(changed, ctx.now) < C.PRICE_STABLE_MIN:
+        print(f"  {aid}: цену поставили {changed[11:]}, подожду — вдруг исправят")
+        return False
+    return True
+
+
+def recheck_recent_alerts(ctx):
+    """Перепроверяем недавно присланные объявления: если цену исправили, шлём поправку."""
+    st, ads = ctx.state, ctx.state["ads"]
+    at = st.setdefault("alerted_at", {})
+    now_s = ctx.now.strftime("%Y-%m-%dT%H:%M")
+    for aid in [a for a, t in at.items() if _minutes_since(t, ctx.now) <= C.RECHECK_ALERTED_MIN][:15]:
+        try:
+            fresh = scraper.fetch_one(aid)
+        except Exception:
+            continue
+        if fresh is None or aid not in ads or fresh.get("price") == ads[aid]["prices"][-1][1]:
+            continue
+        store.update(st, [fresh], None, {}, now_s, partial=True)
+    for aid in [a for a, t in at.items() if _minutes_since(t, ctx.now) > 2 * 24 * 60]:
+        del at[aid]
+
+
+def send_corrections(ctx, flagged):
+    """Объявление, о котором сообщили, перестало быть дисбалансом из-за смены цены — сообщаем."""
+    st, ads = ctx.state, ctx.state["ads"]
+    at = st.setdefault("alerted_at", {})
+    for aid, old in list(st["alerted"].items()):
+        if aid in flagged or aid not in at or aid not in ads or not ads[aid].get("prices"):
+            continue
+        new = ads[aid]["prices"][-1][1]
+        if abs(new / old - 1) < C.REALERT_PRICE_CHANGE:
+            continue
+        rec = ads[aid]
+        telegram.send_text(
+            f"✏️ <b>Поправка</b>: в объявлении изменили цену {fmt(old)} → <b>{fmt(new)} €</b> "
+            f"({fmt(new / rec['area']) if rec.get('area') else '—'} €/м²). Теперь это не дисбаланс.\n"
+            f"{describe(ctx, rec)}\n"
+            f'<a href="https://999.md/ru/{aid}">Открыть на 999.md</a>')
+        del at[aid]
+
+
 def process_alerts(ctx, imb, bootstrap):
     st = ctx.state
     alerted = st["alerted"]
     ads = st["ads"]
     flagged = {aid: i for aid, i in imb.items()
                if (C.ALERT_CHEAP and A.is_cheap(i)) or (C.ALERT_EXPENSIVE and A.is_expensive(i))}
+    if not bootstrap:
+        send_corrections(ctx, flagged)
     # забываем объявления, которые больше не дисбаланс, — если вернутся, сообщим снова
     for aid in list(alerted):
         if aid not in flagged:
@@ -104,9 +173,11 @@ def process_alerts(ctx, imb, bootstrap):
             return tuple(sig(aid)) not in sigs   # эту же квартиру уже присылали под другим номером
         return abs(price / old - 1) >= C.REALERT_PRICE_CHANGE
 
-    def remember(aid):
+    def remember(aid, sent=False):
         alerted[aid] = ads[aid]["prices"][-1][1]
         sigs.add(tuple(sig(aid)))
+        if sent:
+            st.setdefault("alerted_at", {})[aid] = ctx.now.strftime("%Y-%m-%dT%H:%M")
 
     todo = [aid for aid in flagged if fresh(aid)]
     # сначала правдоподобные выгодные варианты, подозрительно дешёвые — в конце
@@ -132,16 +203,28 @@ def process_alerts(ctx, imb, bootstrap):
         st["alerted_sig"] = [list(x) for x in sigs][-20000:]
         return len(flagged)
 
-    send = cheap[:C.MAX_ALERTS_PER_RUN]
-    send += exp[:max(0, C.MAX_ALERTS_PER_RUN - len(send))]
+    # перед отправкой перепроверяем на сайте; отложенные попадут в следующую проверку
+    send, deferred = [], set()
+    for aid in cheap + exp:
+        if len(send) >= C.MAX_ALERTS_PER_RUN or len(send) + len(deferred) >= 2 * C.MAX_ALERTS_PER_RUN:
+            break
+        if confirm_on_site(ctx, aid):
+            send.append(aid)
+        else:
+            deferred.add(aid)
     for aid in send:
         telegram.send_text(alert_text(ctx, aid, ads[aid], flagged[aid]))
+        remember(aid, sent=True)
+    todo = [a for a in todo if a not in deferred]
     rest = len(todo) - len(send)
     if rest > 0:
         telegram.send_text(f"…и ещё {rest} новых дисбалансов. Полный список — в панели"
                            + (f': <a href="{C.DASHBOARD_URL}">открыть</a>' if C.DASHBOARD_URL else "."))
     for aid in todo:
         remember(aid)
+    if deferred:
+        print(f"Отложено до следующей проверки: {len(deferred)}")
+    todo = send + [a for a in todo if a not in send]
     st["alerted_sig"] = [list(x) for x in sigs][-20000:]
     store.period(st)["alerts"] += len(todo)
     return len(todo)
@@ -418,10 +501,9 @@ def quick_check(ctx, args, now_s):
     ads, labels = scraper.fetch_recent(since)
     state["quick_mark"] = now_s
     ch = store.update(state, ads, None, labels, now_s, partial=True)
-    sent = 0
-    if ch["new"] or ch["price_changes"]:
-        imb = A.find_imbalances(state["ads"])
-        sent = process_alerts(ctx, imb, False)
+    recheck_recent_alerts(ctx)
+    imb = A.find_imbalances(state["ads"])
+    sent = process_alerts(ctx, imb, False)
     state["quick"] = {"at": now_s, "checked": len(ads), "new": len(ch["new"]),
                       "price_changes": len(ch["price_changes"]), "sent": sent}
     print(f"{now_s} быстрая проверка (поднятые с {since[11:]}): просмотрено {len(ads)}, новых {len(ch['new'])}, "

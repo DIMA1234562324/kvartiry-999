@@ -67,6 +67,9 @@ ALERT_CHEAP = os.getenv("ALERT_CHEAP", "1") == "1"
 ALERT_EXPENSIVE = os.getenv("ALERT_EXPENSIVE", "1") == "1"
 MAX_ALERTS_PER_RUN = int(os.getenv("MAX_ALERTS_PER_RUN", 12))
 REALERT_PRICE_CHANGE = 0.02      # повторно сообщить, если цена изменилась больше чем на 2 %
+PRICE_STABLE_MIN = 4             # слать уведомление, только если цена не менялась столько минут:
+                                 # продавцы часто сразу исправляют опечатку в цене
+RECHECK_ALERTED_MIN = 90         # столько минут после уведомления перепроверять цену и слать поправку
 
 # Фильтр мусора: такие объявления не участвуют в статистике
 PPM_MIN, PPM_MAX = 200, 8000     # €/м²
